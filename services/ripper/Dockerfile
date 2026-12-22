@@ -1,7 +1,7 @@
 # TODO(v3-release): pin both stages by @sha256:<digest> — see docs/developers/architecture/06-deployment.md
 
 # ---------- Stage 1: build MakeMKV from upstream signed tarballs ----------
-FROM python:3.14-slim-bookworm AS mkv-build
+FROM python:3.15-slim-bookworm AS mkv-build
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -61,7 +61,7 @@ RUN chmod +x /install_ccextractor.sh && /install_ccextractor.sh
 # ---------- Stage 2: runtime image ----------
 # Named so publish-main.yml's nightly rebuild can refresh this stage alone
 # (no-cache-filters) while reusing the pinned MakeMKV build above.
-FROM python:3.14-slim-bookworm AS runtime
+FROM python:3.15-slim-bookworm AS runtime
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
