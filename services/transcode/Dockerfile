@@ -92,7 +92,7 @@ assert len(d["builtin_presets"]) == 106, len(d["builtin_presets"])' \
 # and `amd` targets at the bottom layer those on. `base` is the CPU + NVENC
 # image (NVENC needs nothing baked in, see below) and the fallback the backend
 # uses for a vendor whose variant image is absent.
-FROM python:3.14-slim-trixie AS base
+FROM python:3.15-slim-trixie AS base
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
