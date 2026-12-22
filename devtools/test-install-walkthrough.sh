@@ -201,6 +201,32 @@ setup_remote_offload </dev/null >/dev/null 2>&1 || true
 check "non-interactive persisted rerun: restored" "1" "$REMOTE_OFFLOAD"
 check "non-interactive persisted rerun: gpus kept" "yes" "$( [[ "$REMOTE_GPUS" == *nvenc* ]] && echo yes || echo no )"
 
+# --- UI certificate SAN discovery ---------------------------------------------------------
+# Mock host/network commands so the SAN list is deterministic and excludes
+# unrelated addresses such as Docker bridge interfaces.
+hostname() {
+    if [[ "${1:-}" == "-f" ]]; then
+        echo "test-host.example.lan"
+    else
+        echo "test-host"
+    fi
+}
+ip() {
+    echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.42 uid 1000"
+}
+
+expected=$'localhost\ntest-host.example.lan\n192.168.1.42'
+actual="$(ui_leaf_sans)"
+check "UI SAN discovery: default-route address only" "$expected" "$actual"
+
+# If route discovery fails, retain the DNS SANs without inventing an IP.
+ip() { return 1; }
+expected=$'localhost\ntest-host.example.lan'
+actual="$(ui_leaf_sans)"
+check "UI SAN discovery: no route address available" "$expected" "$actual"
+
+unset -f hostname ip
+
 # --- CA reuse and completion report ------------------------------------------------------
 
 # ensure_ca creates a CA when absent, reuses when present (real openssl).
@@ -208,8 +234,52 @@ CADIR="$TMPROOT/caprefix"; mkdir -p "$CADIR/certs"
 ARM_CERTS_DIR="$CADIR/certs" ensure_ca >/dev/null 2>&1
 check "ensure_ca: creates" "yes" "$( [[ -s "$CADIR/certs/arm-ca.crt" && -s "$CADIR/certs/arm-ca.key" ]] && echo yes || echo no )"
 before="$(sha256sum "$CADIR/certs/arm-ca.crt")"
+key_before="$(sha256sum "$CADIR/certs/arm-ca.key")"
 ARM_CERTS_DIR="$CADIR/certs" ensure_ca >/dev/null 2>&1
-check "ensure_ca: idempotent" "$before" "$(sha256sum "$CADIR/certs/arm-ca.crt")"
+check "ensure_ca: idempotent certificate" "$before" "$(sha256sum "$CADIR/certs/arm-ca.crt")"
+check "ensure_ca: idempotent key" "$key_before" "$(sha256sum "$CADIR/certs/arm-ca.key")"
+
+# Incomplete or mismatched CA state must fail without changing existing files.
+PARTIAL="$TMPROOT/ca-partial"
+mkdir -p "$PARTIAL/key-only" "$PARTIAL/cert-only" "$PARTIAL/mismatch"
+
+cp "$CADIR/certs/arm-ca.key" "$PARTIAL/key-only/arm-ca.key"
+cp "$CADIR/certs/arm-ca.crt" "$PARTIAL/cert-only/arm-ca.crt"
+cp "$CADIR/certs/arm-ca.crt" "$PARTIAL/mismatch/arm-ca.crt"
+openssl ecparam -name secp384r1 -genkey -noout -out "$PARTIAL/mismatch/arm-ca.key"
+chmod 400 "$PARTIAL/mismatch/arm-ca.key"
+
+for state in key-only cert-only mismatch; do
+    key_hash_before=""
+    cert_hash_before=""
+    [[ ! -f "$PARTIAL/$state/arm-ca.key" ]] || key_hash_before="$(sha256sum "$PARTIAL/$state/arm-ca.key")"
+    [[ ! -f "$PARTIAL/$state/arm-ca.crt" ]] || cert_hash_before="$(sha256sum "$PARTIAL/$state/arm-ca.crt")"
+
+    rc=0
+    ARM_CERTS_DIR="$PARTIAL/$state" ensure_ca >/dev/null 2>&1 || rc=$?
+    check "ensure_ca: rejects $state state" "1" "$rc"
+
+    case "$state" in
+        key-only)
+            check "ensure_ca: key-only state does not create certificate" "no" "$([[ -e "$PARTIAL/$state/arm-ca.crt" ]] && echo yes || echo no)"
+            ;;
+        cert-only)
+            check "ensure_ca: cert-only state does not create key" "no" "$([[ -e "$PARTIAL/$state/arm-ca.key" ]] && echo yes || echo no)"
+            ;;
+    esac
+
+    if [[ -f "$PARTIAL/$state/arm-ca.key" ]]; then
+        check "ensure_ca: preserves $state key" "$key_hash_before" "$(sha256sum "$PARTIAL/$state/arm-ca.key")"
+    fi
+    if [[ -f "$PARTIAL/$state/arm-ca.crt" ]]; then
+        check "ensure_ca: preserves $state certificate" "$cert_hash_before" "$(sha256sum "$PARTIAL/$state/arm-ca.crt")"
+    fi
+done
+
+# Validate the CA certificate's required extensions.
+check "CA basicConstraints" "yes" "$(openssl x509 -in "$CADIR/certs/arm-ca.crt" -noout -ext basicConstraints | grep -q 'CA:TRUE' && echo yes || echo no)"
+check "CA keyUsage" "yes" "$(openssl x509 -in "$CADIR/certs/arm-ca.crt" -noout -ext keyUsage | grep -q 'Certificate Sign' && echo yes || echo no)"
+check "CA subjectKeyIdentifier" "yes" "$(openssl x509 -in "$CADIR/certs/arm-ca.crt" -noout -ext subjectKeyIdentifier | grep -q 'Subject Key Identifier' && echo yes || echo no)"
 
 # Unresolved-tag ref renders SKIPPED in the report, no verify call.
 remote_script 'echo SHOULD-NOT-RUN; exit 9'
@@ -254,8 +324,62 @@ check "report: image row honors .env pin" "yes" "$( [[ "$out" == *"armv3-local/a
 LEAFDIR="$TMPROOT/leafprefix"; mkdir -p "$LEAFDIR/certs"
 ARM_CERTS_DIR="$LEAFDIR/certs" ensure_ca >/dev/null 2>&1
 ARM_CERTS_DIR="$LEAFDIR/certs" ARM_PGID="$(id -g)" make_leaf test-leaf >/dev/null 2>&1
+
+LEAFCRT="$LEAFDIR/certs/test-leaf.crt"
+LEAFCA="$LEAFDIR/certs/arm-ca.crt"
+
 check "leaf key exists" "yes" "$( [[ -s "$LEAFDIR/certs/test-leaf.key" ]] && echo yes || echo no )"
 check "leaf key mode 440" "440" "$(stat -c '%a' "$LEAFDIR/certs/test-leaf.key")"
+check "leaf basicConstraints" "yes" "$(openssl x509 -in "$LEAFCRT" -noout -ext basicConstraints | grep -q 'CA:FALSE' && echo yes || echo no)"
+check "leaf keyUsage" "yes" "$(openssl x509 -in "$LEAFCRT" -noout -ext keyUsage | grep -q 'Digital Signature' && echo yes || echo no)"
+check "leaf subjectKeyIdentifier" "yes" "$(openssl x509 -in "$LEAFCRT" -noout -ext subjectKeyIdentifier | grep -q 'Subject Key Identifier' && echo yes || echo no)"
+check "leaf authorityKeyIdentifier" "yes" "$(openssl x509 -in "$LEAFCRT" -noout -ext authorityKeyIdentifier | grep -Eq "[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){19}" && echo yes || echo no)"
+check "leaf DNS SAN" "yes" "$(openssl x509 -in "$LEAFCRT" -noout -ext subjectAltName | grep -q 'DNS:test-leaf' && echo yes || echo no)"
+check "leaf extendedKeyUsage" "yes" "$(openssl x509 -in "$LEAFCRT" -noout -ext extendedKeyUsage | grep -q 'TLS Web Server Authentication' && echo yes || echo no)"
+check "leaf chain verification" "yes" "$(openssl verify -CAfile "$LEAFCA" "$LEAFCRT" | grep -q ': OK$' && echo yes || echo no)"
+
+# --- UI leaf refresh: exact SAN matching -------------------------------------
+UIDIR="$TMPROOT/uiprefix"; mkdir -p "$UIDIR/certs"
+ARM_CERTS_DIR="$UIDIR/certs" ensure_ca >/dev/null 2>&1
+
+# Keep the host identity and route address deterministic throughout the tests.
+hostname() {
+    if [[ "${1:-}" == "-f" ]]; then
+        echo "test-host.example.lan"
+    else
+        echo "test-host"
+    fi
+}
+ip() {
+    echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.42 uid 1000"
+}
+
+# A missing UI certificate means installation has not issued it yet.
+ARM_CERTS_DIR="$UIDIR/certs"
+UI_LEAF_REISSUED=0
+refresh_ui_leaf >/dev/null 2>&1
+check "UI refresh: missing certificate remains untouched" "0" "$UI_LEAF_REISSUED"
+check "UI refresh: missing certificate is not created" "no" "$( [[ -e "$UIDIR/certs/arm-ui.crt" ]] && echo yes || echo no )"
+
+ARM_CERTS_DIR="$UIDIR/certs" ARM_PGID="$(id -g)" make_leaf arm-ui localhost test-host.example.lan 192.168.1.42 >/dev/null 2>&1
+UI_LEAF_BEFORE="$(sha256sum "$UIDIR/certs/arm-ui.crt")"
+ARM_CERTS_DIR="$UIDIR/certs"
+UI_LEAF_REISSUED=0
+refresh_ui_leaf >/dev/null 2>&1
+check "UI refresh: exact SAN match does not reissue" "0" "$UI_LEAF_REISSUED"
+check "UI refresh: exact SAN match preserves certificate" "$UI_LEAF_BEFORE" "$(sha256sum "$UIDIR/certs/arm-ui.crt")"
+
+# Add stale DNS and IP entries; refresh must replace the SAN set, not append.
+ARM_PGID="$(id -g)" make_leaf arm-ui localhost test-host.example.lan 192.168.1.42 toolbx 172.17.0.1 >/dev/null 2>&1
+UI_LEAF_REISSUED=0
+refresh_ui_leaf >/dev/null 2>&1
+check "UI refresh: stale SANs trigger reissue" "1" "$UI_LEAF_REISSUED"
+
+UI_SAN_EXPECTED="$(printf '%s\n' 'DNS:arm-ui' 'DNS:localhost' 'DNS:test-host.example.lan' 'IP Address:192.168.1.42' | sort)"
+UI_SAN_ACTUAL="$(openssl x509 -in "$UIDIR/certs/arm-ui.crt" -noout -ext subjectAltName | tail -n +2 | tr ',' '\n' | sed 's/^[[:space:]]*//' | sort -u)"
+check "UI refresh: replacement has exact SAN set" "$UI_SAN_EXPECTED" "$UI_SAN_ACTUAL"
+
+unset -f hostname ip
 
 # --- remote GPU detection ships the shared detection code ---------------------
 # ssh is replaced by `cat`, so the "remote output" is the script that would run.

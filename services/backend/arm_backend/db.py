@@ -17,6 +17,7 @@ def _build_engine(url: str) -> AsyncEngine:
     connect_args: dict[str, object] = {}
     if sslmode in ("verify-ca", "verify-full"):
         ctx = ssl.create_default_context(cafile=sslrootcert)
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
         if sslmode == "verify-ca":
             ctx.check_hostname = False
         connect_args["ssl"] = ctx

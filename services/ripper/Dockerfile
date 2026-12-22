@@ -146,7 +146,7 @@ RUN --mount=type=secret,id=makemkv_mirror_password \
         MAKEMKV_MIRROR_PASSWORD="$(cat /run/secrets/makemkv_mirror_password)"; \
     fi; \
     sdf_mirror="$(mirror_url_for sdf.bin)"; \
-    for url in https://www.makemkv.com/svq/sdf.bin https://www.makemkv.info/svq/sdf.bin $sdf_mirror; do \
+    for url in https://makemkv.com/sdf.bin $sdf_mirror; do \
         set --; \
         if mirror_is_mirror_url "$url" && [ -n "${MAKEMKV_MIRROR_PASSWORD:-}" ]; then \
             set -- -H "X-SHARE-PASSWORD: ${MAKEMKV_MIRROR_PASSWORD}"; \

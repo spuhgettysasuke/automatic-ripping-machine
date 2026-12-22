@@ -157,5 +157,6 @@ CONTAINER_PUBLIC_ENV: frozenset[str] = frozenset(
         "ARM_GPU_VENDOR",
         "ARM_GPU_DEVICE",
         "ARM_GPU_CODEC",
+        "NVIDIA_DRIVER_CAPABILITIES",
     }
 )

@@ -295,6 +295,7 @@ async def test_nvenc_available_uses_runtime_and_device_requests() -> None:
     await disp.spawn_pending(db)
     kwargs = docker.containers.run.call_args.kwargs
     assert kwargs["environment"]["ARM_GPU_VENDOR"] == "nvenc"
+    assert kwargs["environment"]["NVIDIA_DRIVER_CAPABILITIES"] == "compute,video,utility"
     assert kwargs["runtime"] == "nvidia"
     assert "device_requests" in kwargs
     assert kwargs["device_requests"]  # non-empty

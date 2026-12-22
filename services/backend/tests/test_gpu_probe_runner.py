@@ -677,7 +677,12 @@ async def test_spawn_kwargs_for_an_nvenc_row() -> None:
     assert docker is not None
     (kw,) = docker.containers.calls
     assert kw["image"] == "arm-transcode:cuda"
-    assert kw["environment"] == {"ARM_GPU_VENDOR": "nvenc", "ARM_GPU_DEVICE": "nvidia://1", "ARM_LOG_LEVEL": "info"}
+    assert kw["environment"] == {
+        "ARM_GPU_VENDOR": "nvenc",
+        "ARM_GPU_DEVICE": "nvidia://1",
+        "ARM_LOG_LEVEL": "info",
+        "NVIDIA_DRIVER_CAPABILITIES": "compute,video,utility",
+    }
     assert kw["runtime"] == "nvidia"
     assert len(kw["device_requests"]) == 1
     assert "devices" not in kw

@@ -76,8 +76,16 @@ def test_render_gid_passes_through_for_render_node_vendors(vendor: GpuVendor) ->
 
 @pytest.mark.parametrize("vendor", [GpuVendor.NVENC, None])
 def test_render_gid_is_dropped_for_other_vendors(vendor: GpuVendor | None) -> None:
-    assert container_identity_env(_settings(ARM_RENDER_GID="993"), vendor) == {}
+    env = container_identity_env(_settings(ARM_RENDER_GID="993"), vendor)
 
+    assert "RENDER_GID" not in env
+
+    if vendor == GpuVendor.NVENC:
+        assert env == {
+            "NVIDIA_DRIVER_CAPABILITIES": "compute,video,utility",
+        }
+    else:
+        assert env == {}
 
 @pytest.mark.parametrize(("puid", "pgid"), [("1000", "1000"), ("1001", "1001"), ("1001", "100")])
 def test_transcoder_and_ripper_drop_to_the_same_identity(puid: str, pgid: str) -> None:

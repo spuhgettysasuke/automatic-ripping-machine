@@ -41,6 +41,8 @@ def test_sslmode_require(captured_ctx: list[ssl.SSLContext]) -> None:
 def test_sslmode_verify_full(captured_ctx: list[ssl.SSLContext]) -> None:
     _build_engine("postgresql://u:p@h/db?sslmode=verify-full")
     assert captured_ctx[0].check_hostname is True
+    assert captured_ctx[0].verify_mode == ssl.CERT_REQUIRED
+    assert not (captured_ctx[0].verify_flags & ssl.VERIFY_X509_STRICT)
 
 
 def test_sslmode_verify_ca(captured_ctx: list[ssl.SSLContext]) -> None:

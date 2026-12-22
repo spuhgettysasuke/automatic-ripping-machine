@@ -260,6 +260,8 @@ services:
     build:
       context: .
       dockerfile: services/ripper/Dockerfile
+      args:
+        MAKEMKV_VERSION: ${MAKEMKV_VERSION:-1.18.4}
     deploy:
       replicas: 0
 

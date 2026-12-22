@@ -204,16 +204,17 @@ mkdir -p "${ARM_DIR}"/{certs,raw,media,logs,db,scripts,iso-library}
 chmod 700 "${ARM_DIR}/certs"
 chmod 2775 "${ARM_DIR}/raw" "${ARM_DIR}/media" "${ARM_DIR}/logs"
 
-if [[ -f "${ARM_DIR}/certs/arm-ca.crt" ]]; then
-    echo "==> certs already present in arm/certs/ — skipping bootstrap"
-else
-    echo "==> generating internal CA + leaves"
-    ensure_ca
-    make_leaf arm-backend
-    make_leaf arm-db
-    mapfile -t ui_sans < <(ui_leaf_sans)
-    make_leaf arm-ui "${ui_sans[@]}"
-fi
+    echo "==> ensuring internal CA and leaf certificates"
+ensure_ca
+
+for leaf in arm-backend arm-db; do
+    if leaf_needs_reissue "$leaf"; then
+        echo "==> repairing ${leaf} certificate"
+        make_leaf "$leaf"
+    else
+        echo "==> ${leaf} certificate is valid; reusing"
+    fi
+done
 
 # docker-compose.yml is generated per host (gitignored, like .env): bootstrap
 # it from the committed docker-compose.yml.example template. Drives are NOT
@@ -313,7 +314,11 @@ fi
 # run). select_up_services decides which of them to build: base always (except
 # --ripper-only), the intel/amd variants only for GPU vendors found on this host.
 
-ensure_udev_rule
+if [[ -f /run/.containerenv ]]; then
+    arm_say "inside Toolbox/container — skipping host udev rule; install it on the host for optical-drive auto-mount protection"
+else
+    ensure_udev_rule
+fi
 
 if [[ "${ACTION}" == "up" ]]; then
     # 1. Build first. A failed build aborts here (set -e) with the running

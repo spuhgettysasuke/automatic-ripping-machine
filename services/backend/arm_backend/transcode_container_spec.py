@@ -30,6 +30,11 @@ def container_identity_env(settings: Settings, gpu_vendor: GpuVendor | None) -> 
             overrides={"PUID": settings.ARM_TRANSCODE_PUID, "PGID": settings.ARM_TRANSCODE_PGID},
         )
     )
+    # NVIDIA Container Toolkit needs the video driver capability to
+    # inject libnvidia-encode.so.1 for HandBrake NVENC.
+    if gpu_vendor == GpuVendor.NVENC:
+        env["NVIDIA_DRIVER_CAPABILITIES"] = "compute,video,utility"
+
     # VAAPI/QSV: the entrypoint self-derives the render gid from the
     # mounted node; an explicit ARM_RENDER_GID is a forced OVERRIDE
     # (passed through as RENDER_GID, which wins in the entrypoint).

@@ -615,19 +615,21 @@ flow() {
     )
 }
 check "install: full box runs every stage in order" \
-    "banner v3.1.0;choose_profile full;ensure_docker;refuse_second_stack;acquire_lock;ensure_layout;choose_storage;ensure_ca;make_leaf arm-backend;make_leaf arm-db;make_leaf arm-ui localhost testhost;write_env;write_host_overlay;ensure_nvidia_container_toolkit;install_udev_rule;link_armctl;stack_up;finish_up;ASSUME=ask RAW= MEDIA= ISO= PREFIX= TAG=v3.1.0;ARGV=install --profile full;rc=0;" \
+    "banner v3.1.0;choose_profile full;ensure_docker;refuse_second_stack;acquire_lock;ensure_layout;choose_storage;ensure_ca;make_leaf arm-backend;make_leaf arm-db;make_leaf arm-ui localhost testhost 192.168.1.68;write_env;write_host_overlay;ensure_nvidia_container_toolkit;install_udev_rule;link_armctl;stack_up;finish_up;ASSUME=ask RAW= MEDIA= ISO= PREFIX= TAG=v3.1.0;ARGV=install --profile full;rc=0;" \
     "$(flow flow-full)"
 ui_sans_out="$(
     hostname() {
         case "${1:-}" in
             -f) echo nas.lan ;;
-            -I) echo "192.168.1.20 127.0.1.1 172.17.0.1 fe80::1 10.0.0.5" ;;
         esac
+    }
+    ip() {
+        [[ "$*" == "-4 route get 1.1.1.1" ]] && echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.20 uid 1000"
     }
     ui_leaf_sans | tr '\n' ' '
 )"
-check "install: the UI leaf carries the host's LAN IPv4 addresses, not loopback or IPv6" \
-    "localhost nas.lan 192.168.1.20 172.17.0.1 10.0.0.5 " "${ui_sans_out}"
+check "install: the UI leaf carries the host name and default-route IPv4, not bridge, loopback or IPv6" \
+    "localhost nas.lan 192.168.1.20 " "${ui_sans_out}"
 out="$(flow flow-offload --profile offload)"
 has "install: offload runs the walkthrough after storage" "choose_storage;setup_remote_offload;ensure_ca;" "$out"
 has "install: offload puts the callback address on the backend certificate" "make_leaf arm-backend 192.168.0.68;" "$out"
@@ -836,54 +838,99 @@ out="$( ( ssh() { cat >/dev/null; echo "ARGS $*" > "${TMPROOT}/ssh.args"; printf
 has "remote GPUs: the destination without a port" "accept-new sam@h bash -s" "$out"
 lacks "remote GPUs: no -p without a port" " -p " "$out"
 
-# --- CA: a run stopped half way -----------------------------------------------
+# --- CA: incomplete state is rejected without mutation -----------------------
 if command -v openssl >/dev/null 2>&1; then
     out="$( (
         ARM_CERTS_DIR="${TMPROOT}/half-ca"; mkdir -p "${ARM_CERTS_DIR}"
         echo partial > "${ARM_CERTS_DIR}/arm-ca.key"; chmod 400 "${ARM_CERTS_DIR}/arm-ca.key"
-        set +e; ( set -e; ensure_ca ) >/dev/null 2>&1; echo "rc=$?"; set -e
-        openssl x509 -noout -subject -in "${ARM_CERTS_DIR}/arm-ca.crt" 2>/dev/null || true
+        before="$(sha256sum "${ARM_CERTS_DIR}/arm-ca.key")"
+        set +e; ( set -e; ensure_ca ) >/dev/null 2>&1; rc=$?; set -e
+        after="$(sha256sum "${ARM_CERTS_DIR}/arm-ca.key")"
+        same=no; [[ "$before" == "$after" ]] && same=yes
+        cert=absent; [[ ! -e "${ARM_CERTS_DIR}/arm-ca.crt" ]] || cert=present
+        printf 'rc=%s\npreserved=%s\ncertificate=%s\n' "$rc" "$same" "$cert"
     ) )"
-    has "CA: a half-written key from a stopped run is replaced" "rc=0" "$out"
-    has "CA: a CA is generated after a stopped run" "ARM v3 Local CA" "$out"
+    has "CA: incomplete key-only state is rejected" "rc=1" "$out"
+    has "CA: incomplete key is preserved" "preserved=yes" "$out"
+    has "CA: incomplete state does not create a certificate" "certificate=absent" "$out"
+
+    out="$( (
+        ARM_CERTS_DIR="${TMPROOT}/dangling-ca"; mkdir -p "${ARM_CERTS_DIR}"
+        ln -s missing-target "${ARM_CERTS_DIR}/arm-ca.key"
+        set +e; ( set -e; ensure_ca ) >/dev/null 2>&1; rc=$?; set -e
+        link=absent; [[ -L "${ARM_CERTS_DIR}/arm-ca.key" ]] && link=preserved
+        cert=absent; [[ -e "${ARM_CERTS_DIR}/arm-ca.crt" ]] && cert=present
+        printf 'rc=%s\nsymlink=%s\ncertificate=%s\n' "$rc" "$link" "$cert"
+    ) )"
+    has "CA: dangling key symlink is rejected" "rc=1" "$out"
+    has "CA: dangling key symlink is preserved" "symlink=preserved" "$out"
+    has "CA: dangling symlink does not create a certificate" "certificate=absent" "$out"
 else
     echo "skip - openssl not available"
 fi
 
 # --- UI certificate refresh ---------------------------------------------------
-# ui_refresh <name> <SANs on the certificate, 'none' for no certificate, '' for
-# one openssl cannot read> <hostname -I output>: run refresh_ui_leaf with
-# openssl, hostname and make_leaf stubbed; print what it said and did.
+# ui_refresh <name> <scenario>: create a real temporary CA and UI leaf, then
+# run refresh_ui_leaf with a controlled hostname and default-route address.
 ui_refresh() {
     (
         ARM_CERTS_DIR="${TMPROOT}/$1/certs"; mkdir -p "${ARM_CERTS_DIR}"
-        stub_sans="$2" stub_ips="$3"; calls="${ARM_CERTS_DIR}/calls"; : > "${calls}"
-        [[ "${stub_sans}" == none ]] || echo cert > "${ARM_CERTS_DIR}/arm-ui.crt"
-        openssl() {
-            echo "openssl $1" >> "${calls}"
-            [[ -n "${stub_sans}" ]] || return 1
-            printf 'X509v3 Subject Alternative Name: \n    %s\n' "${stub_sans}"
+        scenario="$2"
+        hostname() { [[ "${1:-}" == -f ]] && echo nas.lan; }
+        ip() {
+            [[ "$*" == "-4 route get 1.1.1.1" ]] &&
+                echo "1.1.1.1 via 192.168.1.1 dev eth0 src 192.168.1.68 uid 1000"
         }
-        hostname() { case "${1:-}" in -f) echo nas.lan ;; -I) echo "${stub_ips}" ;; esac; }
+
+        if [[ "$scenario" != none ]]; then
+            ensure_ca >/dev/null 2>&1 || exit 1
+            case "$scenario" in
+                matching)
+                    make_leaf arm-ui localhost nas.lan 192.168.1.68 >/dev/null 2>&1
+                    ;;
+                missing-ip)
+                    make_leaf arm-ui localhost nas.lan 192.168.1.20 >/dev/null 2>&1
+                    ;;
+                stale-ip)
+                    make_leaf arm-ui localhost nas.lan 192.168.1.68 10.0.0.5 >/dev/null 2>&1
+                    ;;
+                renamed)
+                    make_leaf arm-ui localhost old.lan 192.168.1.68 >/dev/null 2>&1
+                    ;;
+                unreadable)
+                    make_leaf arm-ui localhost nas.lan 192.168.1.68 >/dev/null 2>&1
+                    chmod u+w "${ARM_CERTS_DIR}/arm-ui.crt"
+                    printf 'not a certificate\n' > "${ARM_CERTS_DIR}/arm-ui.crt"
+                    ;;
+                *)
+                    echo "unknown UI refresh test scenario: $scenario" >&2
+                    exit 1
+                    ;;
+            esac
+        fi
+
         make_leaf() { echo "make_leaf $*"; }
         refresh_ui_leaf
         echo "REISSUED=${UI_LEAF_REISSUED}"
-        cat "${calls}"
     ) 2>&1 | tr '\n' ';'
 }
-out="$(ui_refresh ui-new-addr "DNS:arm-ui, DNS:localhost, DNS:nas.lan, IP Address:192.168.1.20" "192.168.1.20 10.0.0.5")"
-check "UI leaf: an address missing from the certificate re-issues it with every current address" \
-    "  re-issuing the UI certificate: 10.0.0.5 is not on it;make_leaf arm-ui localhost nas.lan 192.168.1.20 10.0.0.5;REISSUED=1;openssl x509;" "$out"
-out="$(ui_refresh ui-covered "DNS:arm-ui, DNS:localhost, DNS:nas.lan, IP Address:192.168.1.20, IP Address:10.0.0.5" "192.168.1.20")"
-check "UI leaf: a certificate naming every current address is kept, also with an address the host lost" \
-    "REISSUED=0;openssl x509;" "$out"
-out="$(ui_refresh ui-renamed "DNS:arm-ui, DNS:localhost, DNS:old.lan, IP Address:192.168.1.20" "192.168.1.20")"
-has "UI leaf: a new host name re-issues it" "re-issuing the UI certificate: nas.lan is not on it;make_leaf arm-ui localhost nas.lan 192.168.1.20;" "$out"
-check "UI leaf: no certificate yet, nothing is issued and openssl is not asked" \
-    "REISSUED=0;" "$(ui_refresh ui-none none "192.168.1.20")"
-out="$(ui_refresh ui-unreadable "" "192.168.1.20")"
-check "UI leaf: a certificate openssl cannot read is re-issued" \
-    "  re-issuing the UI certificate: its addresses cannot be read;make_leaf arm-ui localhost nas.lan 192.168.1.20;REISSUED=1;openssl x509;" "$out"
+out="$(ui_refresh ui-new-addr missing-ip)"
+check "UI leaf: an address missing from the certificate triggers reissue with current SANs" \
+    "  re-issuing the UI certificate: its SAN list does not match the current host addresses;make_leaf arm-ui localhost nas.lan 192.168.1.68;REISSUED=1;" "$out"
+out="$(ui_refresh ui-covered matching)"
+check "UI leaf: a certificate matching current SANs is kept" \
+    "REISSUED=0;" "$out"
+out="$(ui_refresh ui-stale stale-ip)"
+check "UI leaf: a stale address is removed by re-issuing the certificate" \
+    "  re-issuing the UI certificate: its SAN list does not match the current host addresses;make_leaf arm-ui localhost nas.lan 192.168.1.68;REISSUED=1;" "$out"
+out="$(ui_refresh ui-renamed renamed)"
+has "UI leaf: a new host name re-issues it" "re-issuing the UI certificate: its SAN list does not match the current host addresses;make_leaf arm-ui localhost nas.lan 192.168.1.68;" "$out"
+check "UI leaf: no certificate yet, nothing is issued" \
+    "REISSUED=0;" "$(ui_refresh ui-none none)"
+out="$(ui_refresh ui-unreadable unreadable)"
+check "UI leaf: an unreadable certificate is re-issued" \
+    "  re-issuing the UI certificate: its certificate or required extensions are invalid;make_leaf arm-ui localhost nas.lan 192.168.1.68;REISSUED=1;" "$out"
+
 out="$( (UI_SERVICE=arm-ui; compose() { echo "compose $*"; }; UI_LEAF_REISSUED=1; restart_ui_for_new_leaf) )"
 check "UI leaf: a re-issued leaf restarts arm-ui once the stack is up" \
     "  restarting arm-ui to load the new UI certificate
