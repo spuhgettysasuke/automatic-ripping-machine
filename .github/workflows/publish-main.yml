@@ -138,7 +138,7 @@ jobs:
             ${{ matrix.target && format('type=gha,scope={0}-base', matrix.service) || '' }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}${{ matrix.target && format('-{0}', matrix.target) || '' }}
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v2.4.1'
 
