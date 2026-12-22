@@ -21,7 +21,7 @@ COPY services/ui-neu/frontend/ ./
 RUN npm run build
 
 # Stage 2 — nginx serving the static bundle + reverse-proxying to arm-backend.
-FROM nginx:1.27-alpine
+FROM nginx:1.31-alpine
 RUN apk add --no-cache ca-certificates
 # Ship the project license in the image, as every other image does.
 COPY LICENSE /LICENSE
