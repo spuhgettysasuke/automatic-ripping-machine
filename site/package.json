@@ -11,11 +11,11 @@
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
-    "@tailwindcss/cli": "^4.3.3",
+    "@tailwindcss/cli": "^4.3.5",
     "github-slugger": "^2.0.0",
-    "markdown-it": "^15.0.2",
+    "markdown-it": "^15.1.1",
     "minisearch": "^7.2.0",
-    "shiki": "^4.4.3",
+    "shiki": "^4.6.1",
     "tailwindcss": "^4.3.3"
   }
 }
