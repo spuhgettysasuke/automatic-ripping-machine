@@ -1,5 +1,5 @@
 # TODO(v3-release): pin by @sha256:<digest> — see docs/developers/architecture/06-deployment.md
-FROM python:3.14-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONDONTWRITEBYTECODE=1 \
